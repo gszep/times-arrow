@@ -53,9 +53,13 @@ literature: [`docs/background.md`](docs/background.md).
   written in Lean. Hand-written GPU code consumes constants and is tested
   against golden vectors from Lean's exported contract; that is not a proof
   of GPU equivalence. See [`AGENTS.md`](AGENTS.md).
-- **Hypotheses are pre-registered** before any simulation is written.
-- **Batch sweeps** may run on faster backends (CUDA, JAX). Their results
-  are promoted to a WebGPU page for review.
+- **Explore, then pre-register.** Exploration happens on one playground
+  page that carries no claims. A claim counts as confirmed only when its
+  hypothesis is committed before the configuration that tests it runs, on
+  settings not tried during exploration.
+- **Batch sweeps** run the same WGSL kernels in headless Chrome; JAX is
+  used only for f64 dense linear algebra (experiment 000). A sweep result
+  goes to review when its WebGPU page reproduces one pinned configuration.
 - **Open-source contributions.** Formalisations of finite Markov chains
   with detailed balance and of fluctuation theorems (Crooks, Jarzynski,
   entropy production as a KL divergence) are written to upstream standards
