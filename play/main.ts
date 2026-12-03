@@ -1,18 +1,17 @@
 import { gpu } from "../src/gpu.ts";
-import { C, LINKS, N, R, T, XR, Gas, phi, cpuField, frameCurve, wallCurve, type FrameCurve, type WallCurve } from "./model.ts";
+import { C, LINKS, N, R, T, XR, Gas, phi, cpuField, sliceCurve, type Curve } from "./model.ts";
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const image = el<HTMLCanvasElement>("diagram"), plot = el<HTMLCanvasElement>("curve"), caption = el("caption");
-const frameBtn = el<HTMLButtonElement>("vframe"), wallBtn = el<HTMLButtonElement>("vwall");
-const slider = el<HTMLInputElement>("speed"), play = el<HTMLButtonElement>("play");
-const slabel = el("slabel"), svalue = el("svalue"), status = el("status"), tick = el("tick");
+const uSlider = el<HTMLInputElement>("uspeed"), vSlider = el<HTMLInputElement>("vspeed"), play = el<HTMLButtonElement>("play");
+const uValue = el("uvalue"), vValue = el("vvalue"), status = el("status");
 const url = new URL(location.href);
 const param = (key: string) => url.searchParams.get(key);
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 // Guards: the field's support |x − c| ≤ R + t stays inside the ring
-// (R + T < N/2), frame slices are only evaluated at valid levels, and the
-// reversal probability uses the numerically checked range [1/256, 1/2].
+// (R + T < N/2), nows are only evaluated at valid levels, and the reversal
+// probability uses the numerically checked range [1/256, 1/2].
 const num = (key: string, dflt: number) => {
   const x = param(key) === null ? dflt : Number(param(key));
   return Number.isFinite(x) ? x : dflt;
@@ -23,23 +22,12 @@ let a = 1 / 64;
   const value = Number(p) / Number(q);
   if (value >= 1 / 256 && value <= 1 / 2) a = value;
 }
-let view: "frame" | "wall" = param("view") === "wall" ? "wall" : "frame";
 let u = clamp(num("u", 0.5), -0.75, 0.75);
 let v = clamp(num("v", 0.5), 0, 1.5);
 if (R + T >= N / 2) throw new Error("field support leaves the ring");
 
-const FRAME_US = [0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75];
-const WALL_VS = [0, 0.25, 0.5, 0.75, 0.9, 0.95, 1, 1.25, 1.5];
-const CAPTIONS = {
-  frame: "Every observer slices space-time differently. Slide the speed: the curve only ever falls. Observers disagree about rates, never about the direction.",
-  wall: "A partition is a wall that things can cross. Slower than light, the curve can rise: information leaks in and the region's clock runs backwards. At light speed the wall is a horizon and nothing can.",
-};
-const RED = "#ff6b66", GOLD = "#f4cf72", SEALED = "#7fd4a8";
-const compare = (f: FrameCurve | WallCurve, g: FrameCurve | WallCurve) => ({
-  rises: f.rises, gpuRises: g.rises,
-  maxCurveDiff: Math.max(...f.D.map((d, i) => Math.abs(d - g.D[i]))),
-});
-const matches = (c: ReturnType<typeof compare>) => c.rises === c.gpuRises && c.maxCurveDiff < 1e-3;
+const CAPTION = "The dimmed side of the wall is the environment: nobody measures it. The curve adds up the system along the observer's now (gold). Behind a wall slower than light it can rise; at light speed it never does, whoever watches.";
+const RED = "#ff6b66", GOLD = "#f4cf72", SEALED = "#7fd4a8", INK = "rgba(228,237,244,";
 let invalid = false;
 
 function fail(error: unknown) {
@@ -47,7 +35,7 @@ function fail(error: unknown) {
   caption.textContent = String(error);
   caption.style.color = RED;
   stop();
-  for (const control of [frameBtn, wallBtn, slider, play]) control.disabled = true;
+  for (const control of [uSlider, vSlider, play]) control.disabled = true;
 }
 
 function canvas(element: HTMLCanvasElement) {
@@ -95,14 +83,6 @@ async function compute() {
   // Null first: remove only the preparation, using the same GPU recursion.
   device.queue.writeBuffer(gas.hist, 0, new Float32Array(N * 2));
   const nullField = await gas.run();
-  const nullMax = nullField.reduce((m, d) => Math.max(m, Math.abs(d)), 0);
-  const nullPhi = Float64Array.from(nullField, phi);
-  const nullCheck = {
-    maxDeviation: nullMax,
-    maxInformation: nullPhi.reduce((m, d) => Math.max(m, Math.abs(d)), 0),
-    frameRises: FRAME_US.map(x => frameCurve(nullPhi, x).rises),
-    wallRises: WALL_VS.map(x => wallCurve(nullPhi, x).rises),
-  };
   gas.dispatch("init");
   const gpuField = await gas.run();
   gas.destroy();
@@ -119,28 +99,15 @@ async function compute() {
     const i = t * N * 2 + x * 2;
     wallEdge = Math.max(wallEdge, Math.abs(cpu.field[i]), Math.abs(cpu.field[i + 1]), Math.abs(gpuField[i]), Math.abs(gpuField[i + 1]));
   }
-  const phiF = Float64Array.from(gpuField, phi);
-  const frame = Object.fromEntries(FRAME_US.map(x => {
-    const f = frameCurve(cpu.phiF, x);
-    const g = frameCurve(phiF, x);
-    frameCache.set(x, f);
-    return [String(x), { ...compare(f, g), D100: f.D[100 - f.s0] }];
-  }));
-  const wall = Object.fromEntries(WALL_VS.map(x => {
-    const w = wallCurve(cpu.phiF, x);
-    const g = wallCurve(phiF, x);
-    wallCache.set(x, w);
-    return [String(x), { ...compare(w, g), largest: w.largest, D0: w.D[0] }];
-  }));
-  invalid = nan !== 0 || !(maxDiff < 1e-5) ||
-    [...Object.values(frame), ...Object.values(wall)].some(c => !matches(c));
+  const gpuPhi = Float64Array.from(gpuField, phi);
+  invalid = nan !== 0 || !(maxDiff < 1e-5);
   return {
     phiF: cpu.phiF,
-    gpuPhi: phiF,
-    heat: heatMap(phiF),
+    gpuPhi,
+    heat: heatMap(gpuPhi),
     probe: {
       adapter,
-      null: nullCheck,
+      nullMaxDeviation: nullField.reduce((m, d) => Math.max(m, Math.abs(d)), 0),
       maxDiff,
       nan,
       wallEdge,
@@ -149,51 +116,37 @@ async function compute() {
       sumSigma: cpu.sumSigma,
       D0: cpu.D0,
       DT: cpu.DT,
-      D0minusDT: cpu.D0 - cpu.DT,
-      frame,
-      wall,
     },
   };
 }
 
 let data: Awaited<ReturnType<typeof compute>> | null = null;
-const frameCache = new Map<number, FrameCurve>();
-const wallCache = new Map<number, WallCurve>();
-const frameOf = (speed: number) => {
-  if (!frameCache.has(speed)) {
-    const f = frameCurve(data!.phiF, speed), g = frameCurve(data!.gpuPhi, speed);
-    const c = { ...compare(f, g), D100: f.D[100 - f.s0] };
-    data!.probe.frame[speed] = c;
-    invalid ||= !matches(c);
-    frameCache.set(speed, f);
+type Checked = Curve & { maxCurveDiff: number };
+const cache = new Map<string, Checked>();
+/** The f64 curve for observer speed `speed` and wall speed `wall` (null: no
+ * wall), with its largest difference from the same sum over the GPU field. */
+function curveOf(speed: number, wall: number | null): Checked {
+  const key = `${speed}|${wall}`;
+  let c = cache.get(key);
+  if (!c) {
+    const f = sliceCurve(data!.phiF, speed, wall), g = sliceCurve(data!.gpuPhi, speed, wall);
+    c = { ...f, maxCurveDiff: f.D.reduce((m, d, i) => Math.max(m, Math.abs(d - g.D[i])), 0) };
+    cache.set(key, c);
   }
-  return frameCache.get(speed)!;
-};
-const wallOf = (speed: number) => {
-  if (!wallCache.has(speed)) {
-    const f = wallCurve(data!.phiF, speed), g = wallCurve(data!.gpuPhi, speed);
-    const c = { ...compare(f, g), largest: f.largest, D0: f.D[0] };
-    data!.probe.wall[speed] = c;
-    invalid ||= !matches(c);
-    wallCache.set(speed, f);
-  }
-  return wallCache.get(speed)!;
-};
+  return c;
+}
 
 let playing = false, fraction = 0.5, lastFrame = 0, animation = 0;
-const frameLevel = () => {
-  const f = frameOf(u);
-  return Math.round(f.s0 + fraction * (Math.min(399, f.s1) - f.s0));
-};
-const wallTime = () => Math.floor(fraction * Math.min(399, v ? 198 / v : 399));
+const level = (c: Curve) => Math.round(c.s0 + fraction * (c.s1 - c.s0));
 
 function draw() {
   if (!data) return;
-  // Validate newly selected speeds before either diagram or plot uses them.
-  if (view === "frame") frameOf(u); else wallOf(v);
-  if (invalid) {
+  const c = curveOf(u, v);
+  if (invalid || !(c.maxCurveDiff < 1e-3)) {
+    invalid = true;
     fail("Numerical validation failed. Curves hidden; GPU and f64 disagree.");
     status.textContent = "numerical check failed";
+    status.style.color = RED;
     const { ctx, w, h } = canvas(plot);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = RED;
@@ -201,11 +154,15 @@ function draw() {
     ctx.fillText("Curves hidden: numerical check failed.", 8, h / 2);
     return;
   }
-  drawDiagram();
-  drawCurve();
+  const empty = c.D.every(d => d === 0);
+  status.textContent = v < 1 ? (c.rises ? "slower than light: leaks" : "slower than light: no rise on these nows")
+    : (v === 1 ? "light speed: a horizon, sealed" : "faster than light: sealed") + (empty ? ", already empty" : "");
+  status.style.color = v < 1 ? (c.rises ? RED : "") : SEALED;
+  drawDiagram(c);
+  drawCurve(c);
 }
 
-function drawDiagram() {
+function drawDiagram(c: Curve) {
   const { ctx, w, h } = canvas(image);
   ctx.fillStyle = "#0b1420";
   ctx.fillRect(0, 0, w, h);
@@ -215,9 +172,6 @@ function drawDiagram() {
   const Y = (t: number) => rect.y + (1 - t / 400) * rect.height;
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(data!.heat, 0, 0, 401, 401, rect.x, rect.y, rect.width, rect.height);
-  ctx.fillStyle = "rgba(228,237,244,0.55)";
-  ctx.fillText("time ↑", 5, 12);
-  ctx.fillText("space →", 5, h - 5);
   ctx.save();
   ctx.beginPath();
   ctx.rect(rect.x, rect.y, rect.width, rect.height);
@@ -225,128 +179,107 @@ function drawDiagram() {
   const line = (x0: number, t0: number, x1: number, t1: number) => {
     ctx.beginPath(); ctx.moveTo(X(x0), Y(t0)); ctx.lineTo(X(x1), Y(t1)); ctx.stroke();
   };
-  ctx.strokeStyle = "rgba(255,255,255,0.10)";
+  // The observers' nows: t = s + u(x − c). Drawn first, so the environment dims them too.
+  const now = (s: number) => line(C - 200, s - u * 200, C + 200, s + u * 200);
+  ctx.strokeStyle = INK + "0.35)";
   ctx.lineWidth = 1;
-  for (const xc of [C - 20, C + 40]) {
-    for (const d of [-1, 1]) {
-      line(xc, 0, xc + d * 400, 400);
-    }
+  for (let k = 0; k <= 4; k++) now(c.s0 + (c.s1 - c.s0) * k / 4);
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 2;
+  now(level(c));
+  // The environment, left of the wall x = c + v·t: dimmed, hatched along the boundary.
+  ctx.fillStyle = "rgba(11,20,32,0.84)";
+  ctx.beginPath();
+  ctx.moveTo(X(C - 200), Y(0));
+  ctx.lineTo(X(C), Y(0));
+  ctx.lineTo(X(C + v * 400), Y(400));
+  ctx.lineTo(X(C - 200), Y(400));
+  ctx.closePath();
+  ctx.fill();
+  const length = Math.hypot(X(C + v * 400) - X(C), Y(400) - Y(0));
+  const tx = (X(C + v * 400) - X(C)) / length, ty = (Y(400) - Y(0)) / length;
+  ctx.strokeStyle = INK + "0.5)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let d = 4; d < length; d += 8) {
+    const px = X(C) + tx * d, py = Y(0) + ty * d;
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + 5 * (ty - tx), py - 5 * (tx + ty)); // into the environment, slanted back
   }
-  if (view === "frame") {
-    const f = frameOf(u);
-    ctx.strokeStyle = "rgba(228,237,244,0.35)";
-    for (let k = 0; k <= 4; k++) {
-      const s = f.s0 + (Math.min(399, f.s1) - f.s0) * k / 4;
-      line(C - 200, s - u * 200, C + 200, s + u * 200);
-    }
-    const s = frameLevel();
-    ctx.strokeStyle = GOLD;
-    ctx.lineWidth = 2;
-    line(C - 200, s - u * 200, C + 200, s + u * 200);
-  } else {
-    ctx.fillStyle = "rgba(159,196,224,0.10)";
-    ctx.beginPath();
-    ctx.moveTo(X(C), Y(0));
-    ctx.lineTo(X(C + v * 400), Y(400));
-    ctx.lineTo(X(C + 200), Y(400));
-    ctx.lineTo(X(C + 200), Y(0));
-    ctx.closePath();
-    ctx.fill();
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = "rgba(228,237,244,0.5)";
-    ctx.lineWidth = 1;
-    line(C, 0, C + 400, 400);
-    ctx.setLineDash([]);
-    ctx.fillStyle = "rgba(228,237,244,0.75)";
-    ctx.textAlign = "right";
-    ctx.fillText("light", X(C + 200) - 3, Y(200) + 4);
-    ctx.textAlign = "left";
-    ctx.strokeStyle = GOLD;
-    ctx.lineWidth = 2;
-    line(C, 0, C + v * 400, 400);
-    ctx.fillStyle = GOLD;
-    ctx.beginPath();
-    ctx.arc(X(C + v * wallTime()), Y(wallTime()), 3.5, 0, 2 * Math.PI);
-    ctx.fill();
-  }
+  ctx.stroke();
+  ctx.fillStyle = INK + "0.6)";
+  ctx.fillText("environment", rect.x + 5, rect.y + 26);
+  ctx.textAlign = "right";
+  ctx.fillText("system", rect.x + rect.width - 5, rect.y + rect.height - 6);
+  // Light from the wall's starting point, and the path of the observer who starts there.
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = INK + "0.4)";
+  line(C, 0, C + 400, 400);
+  ctx.fillText("light", X(C + 200) - 3, Y(200) + 14);
+  ctx.setLineDash([1, 4]);
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 1.5;
+  line(C, 0, C + u * 400, 400);
+  ctx.setLineDash([]);
+  ctx.fillStyle = GOLD;
+  const at = Math.abs(u) > 0.5 ? 220 : 330;
+  ctx.textAlign = u > 0.3 ? "right" : "left";
+  ctx.fillText("observer", X(C + u * at) + (u > 0.3 ? -6 : 6), Y(at));
+  ctx.textAlign = "left";
   ctx.restore();
+  ctx.fillStyle = INK + "0.55)";
+  ctx.fillText("time ↑", 5, 12);
+  ctx.fillText("space →", 5, h - 5);
 }
 
-function drawCurve() {
+function drawCurve(c: Curve) {
   const { ctx: g, w, h } = canvas(plot);
   g.fillStyle = "#0b1420";
   g.fillRect(0, 0, w, h);
   const left = 8, right = w - 10, top = 16, bottom = h - 12;
-  const f = view === "frame" ? frameOf(u) : null;
-  const D = f ? f.D : wallOf(v).D;
-  const x0 = f ? f.s0 * f.gamma : 0, x1 = f ? f.s1 * f.gamma : 399;
-  const lo = Math.min(...D), hi = Math.max(...D), pad = (hi - lo) * .05 + 1e-9;
-  const X = (t: number) => left + (t - x0) / (x1 - x0) * (right - left);
-  const Y = (d: number) => bottom - (d - lo + pad) / (hi - lo + 2 * pad) * (bottom - top);
-  const xs = (i: number) => X(f ? (f.s0 + i) * f.gamma : i);
-  g.save();
-  g.beginPath(); g.rect(left, top, right - left, bottom - top); g.clip();
-  if (f) {
-    const f0 = frameOf(0);
-    g.strokeStyle = "rgba(137,182,211,0.4)";
-    g.lineWidth = 1;
-    g.beginPath();
-    for (let i = 0; i < f0.D.length; i++) {
-      const px = X(f0.s0 + i), py = Y(f0.D[i]);
-      i ? g.lineTo(px, py) : g.moveTo(px, py);
-    }
-    g.stroke();
-  }
+  const D = c.D, hi = Math.max(...D, 1e-9), pad = hi * .05;
+  const X = (i: number) => left + i / (D.length - 1) * (right - left);
+  const Y = (d: number) => bottom - (d + pad) / (hi + 2 * pad) * (bottom - top);
   g.lineWidth = 2;
   g.lineCap = "round";
   for (let i = 1; i < D.length; i++) {
     g.strokeStyle = D[i] - D[i - 1] > 1e-12 ? RED : GOLD;
-    g.beginPath(); g.moveTo(xs(i - 1), Y(D[i - 1])); g.lineTo(xs(i), Y(D[i])); g.stroke();
+    g.beginPath(); g.moveTo(X(i - 1), Y(D[i - 1])); g.lineTo(X(i), Y(D[i])); g.stroke();
   }
-  g.restore();
   g.strokeStyle = "#273443";
+  g.lineWidth = 1;
   g.beginPath();
   g.moveTo(left, bottom);
   g.lineTo(right, bottom);
   g.stroke();
   g.fillStyle = "#95a6b7";
-  g.fillText("information left", 3, 12);
+  g.fillText("information left in the system", 3, 12);
   g.textAlign = "right";
-  g.fillText(view === "frame" ? "observer's proper time" : "time", right, h - 3);
-  if (f) g.fillText("faint: observer at rest", right, 12);
+  g.fillText("observer's time", right, h - 3);
   g.textAlign = "left";
-  const marker = f ? frameLevel() - f.s0 : wallTime();
+  const marker = level(c) - c.s0;
   g.fillStyle = GOLD;
-  g.beginPath(); g.arc(xs(marker), Y(D[marker]), 3.5, 0, 2 * Math.PI); g.fill();
+  g.beginPath(); g.arc(X(marker), Y(D[marker]), 3.5, 0, 2 * Math.PI); g.fill();
   g.strokeStyle = "#0b1420"; g.stroke();
 }
 
 function sync() {
-  url.searchParams.set("view", view);
   url.searchParams.set("u", String(u));
   url.searchParams.set("v", String(v));
   url.searchParams.set("a", Number.isInteger(1 / a) ? `1/${Math.round(1 / a)}` : String(a));
   history.replaceState(null, "", url);
-  frameBtn.setAttribute("aria-pressed", String(view === "frame"));
-  wallBtn.setAttribute("aria-pressed", String(view === "wall"));
   caption.style.color = "";
-  caption.textContent = CAPTIONS[view];
-  const frame = view === "frame";
-  slabel.textContent = frame ? "observer speed" : "wall speed";
-  slider.min = frame ? "-0.75" : "0";
-  slider.max = frame ? "0.75" : "1.5";
-  slider.value = String(frame ? u : v);
-  svalue.textContent = `${(frame ? u : v).toFixed(2)} c`;
-  status.textContent = frame ? "" : v < 1 ? (data && wallOf(v).rises === 0 ? "slower than light: no rise in this run" : "slower than light: leaks") : v === 1 ? "light speed: a horizon, sealed" : "faster than light: sealed";
-  status.style.color = v < 1 ? RED : SEALED;
-  tick.hidden = frame;
+  caption.textContent = CAPTION;
+  uSlider.value = String(u);
+  vSlider.value = String(v);
+  uValue.textContent = `${u.toFixed(2)} c`;
+  vValue.textContent = `${v.toFixed(2)} c`;
   draw();
 }
 
 function loop(now: number) {
   if (!playing || !data) return;
-  const span = view === "frame" ? 12000 : 9000;
-  fraction += ((lastFrame ? now - lastFrame : 16) / span);
+  fraction += (lastFrame ? now - lastFrame : 16) / 10000;
   lastFrame = now;
   if (fraction >= 1) {
     fraction = 1;
@@ -361,41 +294,39 @@ function stop() {
   playing = false;
   lastFrame = 0;
   play.textContent = "▶";
-  play.ariaLabel = "Play slice";
+  play.ariaLabel = "Play";
 }
-for (const mode of ["frame", "wall"] as const) el(`v${mode}`).onclick = () => {
-  view = mode; stop(); sync();
-};
-slider.oninput = () => {
-  if (view === "frame") u = clamp(Number(slider.value), -0.75, 0.75);
-  else v = clamp(Number(slider.value), 0, 1.5);
-  sync();
-};
+uSlider.oninput = () => { u = clamp(Number(uSlider.value), -0.75, 0.75); sync(); };
+vSlider.oninput = () => { v = clamp(Number(vSlider.value), 0, 1.5); sync(); };
 play.onclick = () => {
   if (!data) return;
   if (playing) return stop();
   if (fraction >= 1) fraction = 0;
   playing = true;
   play.textContent = "Ⅱ";
-  play.ariaLabel = "Pause slice";
+  play.ariaLabel = "Pause";
   animation = requestAnimationFrame(loop);
 };
 
 new ResizeObserver(() => draw()).observe(document.body);
 
+const summary = (c: Checked) => ({
+  s0: c.s0, s1: c.s1, first: c.D[0], D100: c.D[100 - c.s0], rises: c.rises, largest: c.largest, maxCurveDiff: c.maxCurveDiff,
+});
+
 async function main() {
   data = await compute();
-  const probe = async () => ({
+  (window as any).probe = async () => ({
     ...data!.probe,
     scrollHeight: document.documentElement.scrollHeight,
     innerHeight,
     width: innerWidth,
-    parameters: { view, u, v, a },
+    parameters: { u, v, a },
     validated: !invalid,
-    curvePrecision: "f64",
+    curve: invalid ? null : summary(curveOf(u, v)),
   });
-  (window as any).probe = probe;
-  (window as any).probe.adapter = data.probe.adapter;
+  (window as any).probe.adapter = data.probe.adapter; // read by scripts/headless.ts
+  (window as any).probeCurve = (speed: number, wall: number | null) => summary(curveOf(speed, wall));
   sync();
 }
 

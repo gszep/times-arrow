@@ -8,7 +8,7 @@
 import { blank, read, watchDevice } from "../src/gpu.ts";
 
 export const N = 2048, T = 768, C = N / 2, XR = 900, R = 52;
-const CENTRES = [C - 20, C + 40], A = 4, HW = 12;
+const CENTRES = [C - 20, C + 40], A = 4, HW = 12, STEPS = 400;
 /** Values in the whole space-time history: (T+1) × N × 2 links. */
 export const LINKS = (T + 1) * N * 2;
 
@@ -59,51 +59,38 @@ export function cpuField(a: number) {
   return { field, phiF, minSigma, sumSigma, D0: info(0), DT: info(T) };
 }
 
-export type FrameCurve = { s0: number; s1: number; D: Float64Array; rises: number; gamma: number };
-export type WallCurve = { D: Float64Array; rises: number; largest: number };
+export type Curve = { s0: number; s1: number; D: Float64Array; rises: number; largest: number };
 
-/** Information on the slices of the observer moving at u: level s of the
- * time function f = t − u(x−c) sums φ over the links p→q with f(p) < s ≤
- * f(q). Valid levels run from ⌈R|u|⌉+1 to ⌊(T−1)(1−|u|) − R|u|⌋. */
-export function frameCurve(phiF: Float64Array, u: number): FrameCurve {
-  const s0 = Math.ceil(R * Math.abs(u)) + 1, s1 = Math.floor((T - 1) * (1 - Math.abs(u)) - R * Math.abs(u));
+/** Information of the system on the "nows" of the observers moving at u.
+ * Level s of the time function f = t − u(x−c) is crossed by the links p→q
+ * with f(p) < s ≤ f(q). A link belongs to the system when its tail (x, t)
+ * lies in the region c + ⌊v·t⌋ ≤ x ≤ c + 900 − t: the left wall moves at v
+ * and the right end retreats at light speed. `v = null` removes the wall
+ * (the whole gas). Valid levels run from ⌈R|u|⌉+1 to
+ * ⌊(T−1)(1−|u|) − R|u|⌋, with a wall no further than 400. For v ≥ 1 both
+ * predecessors of every vertex of the region lie in the region, so the sum
+ * never rises, for any state and any |u| < 1. */
+export function sliceCurve(phiF: Float64Array, u: number, v: number | null): Curve {
+  const au = Math.abs(u), s0 = Math.ceil(R * au) + 1;
+  const s1 = Math.min(Math.floor((T - 1) * (1 - au) - R * au), v === null ? Infinity : STEPS);
   const D = new Float64Array(s1 - s0 + 1);
-  for (const side of [0, 1]) {
-    const d = 1 - 2 * side;
-    for (let t = 0; t < T; t++) {
-      const base = t * N * 2 + side;
-      for (let x = 0; x < N; x++) {
-        const p = phiF[base + 2 * x];
-        if (p === 0) continue;
-        const fp = t - u * (x - C), fq = t + 1 - u * (x + d - C);
-        for (let s = Math.floor(fp) + 1; s <= fq; s++) if (s >= s0 && s <= s1) D[s - s0] += p;
-      }
+  for (let t = 0; t < T; t++) {
+    const lo = v === null ? 0 : Math.max(0, C + Math.floor(v * t));
+    const hi = v === null ? N - 1 : Math.min(N - 1, C + XR - t);
+    for (let x = lo; x <= hi; x++) for (let side = 0; side < 2; side++) {
+      const p = phiF[(t * N + x) * 2 + side];
+      if (p === 0) continue;
+      const fp = t - u * (x - C), fq = t + 1 - u * (x + 1 - 2 * side - C);
+      for (let s = Math.floor(fp) + 1; s <= fq; s++) if (s >= s0 && s <= s1) D[s - s0] += p;
     }
   }
-  let rises = 0;
-  for (let i = 1; i < D.length; i++) if (D[i] - D[i - 1] > 1e-12) rises++;
-  return { s0, s1, D, rises, gamma: 1 / Math.sqrt(1 - u * u) };
-}
-
-/** Information of the region c + ⌊v·t⌋ ≤ x ≤ c + 900 − t on rest-frame
- * slices, t = 0…399: the left wall moves at v, the right end retreats at
- * light speed, so for v ≥ 1 the region lies inside the domain of dependence
- * of its predecessor and the sum never rises for any state. */
-export function wallCurve(phiF: Float64Array, v: number, steps = 400): WallCurve {
-  const D = new Float64Array(steps);
-  for (let t = 0; t < steps; t++) {
-    const base = t * N * 2;
-    let s = 0;
-    for (let x = C + Math.floor(v * t); x <= C + XR - t; x++) s += phiF[base + 2 * x] + phiF[base + 2 * x + 1];
-    D[t] = s;
-  }
   let rises = 0, largest = 0;
-  for (let t = 1; t < steps; t++) {
-    const inc = D[t] - D[t - 1];
-    if (inc > 1e-13) rises++;
+  for (let i = 1; i < D.length; i++) {
+    const inc = D[i] - D[i - 1];
+    if (inc > 1e-12) rises++;
     if (inc > largest) largest = inc;
   }
-  return { D, rises, largest };
+  return { s0, s1, D, rises, largest };
 }
 
 const shader = /* wgsl */ `
