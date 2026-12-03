@@ -25,7 +25,11 @@ The picture shows `|x−c|≤200`, `0≤t≤400`, on a logarithmic colour scale.
 A now at level `s` is crossed by the links along which `t−u(x−c)` passes `s`,
 for `ceil(52|u|)+1 ≤ s ≤ min(400, floor(767(1−|u|)−52|u|))`. A link counts
 when it starts inside `c+floor(vt) ≤ x ≤ c+900−t`: the right end retreats at
-light speed. Support obeys `52+768<1024`: no wrapping, only complete nows.
+light speed, so nothing enters there. For `u > 0` the late nows reach it (from
+level 188 at `u = .5`) and the rest of the outgoing pulse leaves through it:
+at `u = v = .5` this lowers the curve by at most 0.04 at the default `a` and
+by up to 3.1 at `a = 1/256`; rise counts are unaffected.
+Support obeys `52+768<1024`: no wrapping, only complete nows.
 The gas has a preferred rest frame and is not Lorentz invariant.
 Lean proves the vertex inequality, the retreating-interval law for observers
 at rest and a fixed-wall leak for the intensity recursion; the Poisson
