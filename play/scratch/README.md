@@ -14,3 +14,6 @@ Scripts behind the owner's comments on issue #14. Tier 2 Python, run with
   fit, without and with a cut offset.
 - `leak.py θ d0` (`leak-1.0.out.txt`): leaks through a receding wall, thermal
   reference.
+- `ref5.py [a]`: independent numpy reference for the combined page (the
+  system's information on a moving observer's nows, wall speed `v`), over all
+  961 slider settings; `play/check.ts` on main pins seven of its values.
